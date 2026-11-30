@@ -1,0 +1,874 @@
+<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#2a6df4"><link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><style>:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style></head><body><script>/* Standalone shim: Claude ke bina AI chalane ke liye (Google Gemini free API). Key sirf is phone me save hoti hai. */
+(function(){
+  var LS='ps_ai',cfg={key:'',model:'gemini-2.5-flash',name:''};
+  try{Object.assign(cfg,JSON.parse(localStorage.getItem(LS)||'{}'))}catch(e){}
+  function store(){try{localStorage.setItem(LS,JSON.stringify(cfg))}catch(e){}}
+  function err(code,message,text){return{code:code,message:message,text:text}}
+  function toContents(input){
+    var arr=typeof input==='string'?[{role:'user',content:input}]:input,out=[];
+    arr.forEach(function(m){
+      var role=m.role==='assistant'?'model':'user',last=out[out.length-1];
+      if(last&&last.role===role)last.parts.push({text:m.content});else out.push({role:role,parts:[{text:m.content}]});
+    });
+    return out;
+  }
+  function b64(b){return new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result).split(',')[1])};r.onerror=rej;r.readAsDataURL(b)})}
+  function parseJson(t){
+    try{return JSON.parse(t)}catch(e){}
+    var f=t.match(/```(?:json)?\s*([\s\S]*?)```/);if(f){try{return JSON.parse(f[1])}catch(e){}}
+    var a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf(']'),t.lastIndexOf('}'));
+    if(a>=0&&b>a){try{return JSON.parse(t.slice(a,b+1))}catch(e){}}
+    return undefined;
+  }
+  async function call(input,opts,wantJson){
+    opts=opts||{};
+    if(!cfg.key){openSettings();throw err('not_granted','API key nahi hai')}
+    var contents=toContents(input);
+    if(opts.images){
+      var im=opts.images,list=(im instanceof Blob)?[im]:Array.from(im),last=contents[contents.length-1];
+      for(var i=0;i<list.length;i++)last.parts.push({inline_data:{mime_type:list[i].type||'image/jpeg',data:await b64(list[i])}});
+    }
+    var body={contents:contents,generationConfig:{temperature:0.7}};
+    if(wantJson)body.generationConfig.responseMimeType='application/json';
+    var url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(cfg.model)+':generateContent?key='+encodeURIComponent(cfg.key);
+    var res;
+    try{res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:opts.signal})}
+    catch(e){if(opts.signal&&opts.signal.aborted)throw err('cancelled','cancelled');throw err('upstream_error','network')}
+    if(!res.ok){
+      var t=await res.text().catch(function(){return''});
+      if(res.status===429)throw err('rate_limited',t);
+      if(res.status===401||res.status===403||(res.status===400&&/API key/i.test(t)))throw err('not_granted',t);
+      throw err('upstream_error',t);
+    }
+    var j=await res.json();
+    var parts=(j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts)||[];
+    var text=parts.map(function(p){return p.text||''}).join('');
+    if(!text.trim())throw err('empty_completion','khaali jawab');
+    if(opts.onText)opts.onText({text:text,delta:text});
+    return{text:text,truncated:false};
+  }
+  var sample=function(input,opts){return call(input,opts,false)};
+  sample.json=async function(input,opts){
+    var r=await call(input,opts,true),v=parseJson(r.text);
+    if(v===undefined)throw err('invalid_json','json nahi mila',r.text);
+    return v;
+  };
+  sample.limits=async function(){return{maxPromptBytes:262144,images:{maxCount:4,maxInputBytes:20000000,mediaTypes:['image/jpeg','image/png','image/webp','image/gif']},modelTiers:['default']}};
+  window.claude={use:async function(n){return n==='sample'?sample:null}};
+
+  /* ---- Settings screen ---- */
+  function openSettings(){
+    if(document.getElementById('aiSet')||typeof el!=='function')return;
+    var name=el('input',{type:'text',id:'aiName',placeholder:'Tumhara naam'});name.value=cfg.name||'';
+    var key=el('input',{type:'password',id:'aiKey',placeholder:'Google AI Studio API key paste karo'});key.value=cfg.key||'';
+    var model=el('input',{type:'text',id:'aiModel'});model.value=cfg.model;
+    var ov=el('div',{id:'aiSet',style:'position:fixed;inset:0;z-index:60;background:rgba(10,15,40,.55);display:grid;place-items:center;padding:16px'});
+    var close=function(){ov.remove()};
+    var save=el('button',{class:'btn full',onclick:function(){
+      cfg.name=name.value.trim();cfg.key=key.value.trim();cfg.model=model.value.trim()||'gemini-2.5-flash';store();
+      if(cfg.name){myName=cfg.name}
+      close();paintTop();go(cur);toast(cfg.key?'AI setup ho gaya':'Save ho gaya','good');
+    }},'Save karo');
+    ov.append(el('div',{class:'card',style:'width:100%;max-width:420px;max-height:90vh;overflow:auto;margin:0'},
+      el('h3',{},'AI setup (free)'),
+      el('div',{class:'muted',style:'margin-bottom:10px'},'1. Chrome me aistudio.google.com/app/apikey kholo, Google se login karo, "Create API key" dabao.\n2. Key copy karke neeche paste karo.'),
+      name,el('div',{style:'height:8px'}),key,el('div',{style:'height:8px'}),
+      el('div',{class:'muted'},'AI model'),model,el('div',{style:'height:10px'}),save,el('div',{style:'height:8px'}),
+      el('button',{class:'btn alt full',onclick:close},'Baad me'),
+      el('div',{class:'muted',style:'margin-top:10px'},'Key sirf is phone me save hoti hai. Free plan me Google tumhare sawaal apne products sudharne ke liye use kar sakta hai.')));
+    document.body.append(ov);
+  }
+  window.addEventListener('load',function(){
+    if(cfg.name){myName=cfg.name;paintTop();if(cur==='home')R.home()}
+    var pr=R.profile;
+    R.profile=function(){
+      pr();
+      $('#v-profile').append(el('div',{class:'card'},el('h3',{},'AI setup'),
+        el('div',{class:'muted'},cfg.key?'AI key lagi hui hai ('+cfg.model+').':'AI key abhi nahi lagi, isliye AI band hai.'),
+        el('div',{style:'height:10px'}),el('button',{class:'btn',onclick:openSettings},cfg.key?'Key ya naam badlo':'AI setup karo')));
+    };
+    R.board=function(){
+      var v=$('#v-board');v.replaceChildren(el('div',{class:'card'},el('h3',{},'Leaderboard'),
+        el('div',{class:'muted'},'Ye app abhi sirf tumhare phone par chal raha hai, isliye ranking me sirf tum ho. Sabki ranking tab aayegi jab online server joda jayega.')),
+        el('div',{class:'lb'},el('div',{class:'rk'},'🥇'),el('div',{class:'av'+(isPrem()?' premium':'')},ini(myName)),el('div',{class:'nm'},myName+' (Tum)'),el('div',{class:'sc'},S.score)));
+    };
+    if(!cfg.key&&!localStorage.getItem('ps_seen')){try{localStorage.setItem('ps_seen','1')}catch(e){}setTimeout(openSettings,600)}
+    if('serviceWorker' in navigator&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('sw.js').catch(function(){});
+  });
+})();
+</script>
+<title>Padhai Saathi</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap">
+<style>
+/* Layout: ek single-column phone app. Home = bade tiles (Practice sabse bada), baaki views andar khulte hain. */
+:root{--bg:#f4f7fb;--card:#ffffff;--ink:#17214a;--muted:#667096;--line:#e3e9f3;--blue:#1fa2e8;--sun:#ffb648;--red:#ee5f4c;--green:#25a974;--glow:#f5b800;--soft:#fff3dc;--violet:#7a5cf0;--hero1:#2a6df4;--hero2:#6a4cf0;--font:'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1530;--card:#182044;--ink:#eef1ff;--muted:#9aa3cc;--line:#283261;--blue:#4fc0f5;--sun:#ffc267;--red:#ff7f6e;--green:#3fd197;--glow:#ffd24a;--soft:#2b2a3f;--violet:#a18bff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1530;--card:#182044;--ink:#eef1ff;--muted:#9aa3cc;--line:#283261;--blue:#4fc0f5;--sun:#ffc267;--red:#ff7f6e;--green:#3fd197;--glow:#ffd24a;--soft:#2b2a3f;--violet:#a18bff;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.5;padding-block:0;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.app{max-width:520px;margin:0 auto;padding-block:14px 40px}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.top h1{font-size:20px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;margin:0;flex:1;min-width:0}
+.back{border:0;background:var(--card);color:var(--ink);width:38px;height:38px;border-radius:12px;display:grid;place-items:center;cursor:pointer;box-shadow:0 2px 10px rgba(30,50,110,.08)}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--card);border-radius:20px;padding:6px 12px;font-weight:700;font-size:14px;box-shadow:0 2px 10px rgba(30,50,110,.08)}
+.coin{width:16px;height:16px;border-radius:50%;background:var(--sun);display:inline-block;box-shadow:inset 0 0 0 3px rgba(0,0,0,.12)}
+.av{width:42px;height:42px;border-radius:50%;background:var(--blue);color:#fff;font-weight:800;display:grid;place-items:center;flex:none;position:relative;cursor:pointer;border:0;font-family:inherit;font-size:16px}
+.premium{box-shadow:0 0 0 3px var(--glow),0 0 18px 4px color-mix(in srgb,var(--glow) 70%,transparent);animation:pulse 2.4s ease-in-out infinite;overflow:hidden}
+.premium::after{content:"";position:absolute;inset:-40% -60%;background:linear-gradient(100deg,transparent 40%,rgba(255,255,255,.65) 50%,transparent 60%);animation:scan 3s linear infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 3px var(--glow),0 0 28px 8px color-mix(in srgb,var(--glow) 55%,transparent)}}
+@keyframes scan{from{transform:translateX(-60%)}to{transform:translateX(60%)}}
+@media (prefers-reduced-motion:reduce){.premium,.premium::after{animation:none}}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.tile{background:var(--card);border:0;border-radius:18px;padding:20px 10px 16px;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--ink);font-family:inherit;font-weight:700;font-size:15px;text-align:center;cursor:pointer;box-shadow:0 8px 24px rgba(30,50,110,.07);min-height:140px;justify-content:center}
+.tile.wide{grid-column:1/-1;flex-direction:row;justify-content:flex-start;text-align:left;padding:20px;min-height:0;gap:16px;border:2px solid var(--sun)}
+.tile.wide small{display:block;font-weight:600;color:var(--muted);font-size:13px}
+.tile.sm{min-height:0;padding:14px 6px;font-size:13px;gap:8px}
+.row3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+.disc{width:64px;height:64px;border-radius:50%;background:var(--sun);display:grid;place-items:center;flex:none}
+.sm .disc{width:42px;height:42px;background:var(--soft)}
+.ic{width:30px;height:30px;stroke:var(--ink);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sm .ic{width:22px;height:22px}
+.card{background:var(--card);border-radius:18px;padding:16px;box-shadow:0 6px 20px rgba(30,50,110,.06);margin-bottom:14px}
+.card h3{margin:0 0 6px;font-size:16px}
+.muted{color:var(--muted);font-size:13px}
+.btn{border:0;background:var(--blue);color:#fff;font-family:inherit;font-weight:700;font-size:15px;padding:12px 18px;border-radius:14px;cursor:pointer}
+.btn.alt{background:var(--soft);color:var(--ink)}
+.btn.red{background:var(--red)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.full{width:100%}
+input[type=text],textarea,select{width:100%;font-family:inherit;font-size:15px;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:12px;padding:11px 12px}
+textarea{min-height:110px;resize:vertical}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.pills{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.pill{border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-family:inherit;font-weight:700;font-size:13px;padding:7px 14px;border-radius:20px;cursor:pointer}
+.pill.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--card);border-radius:14px;padding:4px;margin-bottom:12px}
+.seg button{border:0;background:none;font-family:inherit;font-weight:700;font-size:14px;color:var(--muted);padding:10px;border-radius:11px;cursor:pointer}
+.seg button.on{background:var(--blue);color:#fff}
+.opt{display:block;width:100%;text-align:left;background:var(--bg);border:1.5px solid var(--line);color:var(--ink);font-family:inherit;font-size:15px;padding:12px;border-radius:12px;margin-top:8px;cursor:pointer}
+.opt.right{border-color:var(--green);background:color-mix(in srgb,var(--green) 18%,var(--bg))}
+.opt.wrong{border-color:var(--red);background:color-mix(in srgb,var(--red) 16%,var(--bg))}
+.expl{background:var(--soft);border-radius:12px;padding:12px;margin-top:12px;white-space:pre-wrap}
+.bubble{padding:10px 13px;border-radius:14px;margin-bottom:10px;white-space:pre-wrap;max-width:92%;overflow-wrap:anywhere}
+.bubble.me{background:var(--blue);color:#fff;margin-left:auto}
+.bubble.ai{background:var(--card);box-shadow:0 2px 10px rgba(30,50,110,.07)}
+.lb{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:14px;padding:10px 12px;margin-bottom:8px}
+.lb.premium{box-shadow:0 0 0 2px var(--glow),0 0 14px color-mix(in srgb,var(--glow) 50%,transparent);overflow:visible}
+.lb.premium::after{display:none}
+.rk{width:30px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums}
+.lb .av{width:36px;height:36px;font-size:14px;cursor:default}
+.lb .nm{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:700}
+.tag{display:inline-block;font-size:11px;font-weight:800;padding:2px 8px;border-radius:10px;margin:3px 4px 0 0;color:#1a1a1a}
+.sc{font-weight:800;font-variant-numeric:tabular-nums}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:20px;font-weight:800;z-index:20}
+.toast.good{background:var(--green);color:#fff}.toast.bad{background:var(--red);color:#fff}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.warn{background:var(--soft);border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:12px}
+.bar{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;background:var(--sun)}
+.item{border-bottom:1px solid var(--line);padding:10px 0}.item:last-child{border:0}
+.item b{overflow-wrap:anywhere}
+/* AI jawab ka rich format: icon cards, highlights, tip box */
+.rich{white-space:normal}
+.bubble.rich{max-width:100%;width:100%;padding:12px}
+.rich .sec{background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:14px;padding:10px 12px;margin:10px 0}
+.rich .sec:first-child{margin-top:0}
+.sh{display:flex;align-items:center;gap:10px;font-weight:800;font-size:15px;margin-bottom:6px}
+.eico{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:18px;flex:none}
+.s0 .eico{background:color-mix(in srgb,var(--blue) 28%,transparent)}
+.s1 .eico{background:color-mix(in srgb,var(--sun) 45%,transparent)}
+.s2 .eico{background:color-mix(in srgb,var(--green) 30%,transparent)}
+.s3 .eico{background:color-mix(in srgb,var(--red) 26%,transparent)}
+.stt{min-width:0;overflow-wrap:anywhere}
+.rl{margin:6px 0;padding:0;list-style:none}
+ul.rl li{position:relative;padding-left:22px;margin:7px 0}
+ul.rl li::before{content:"";position:absolute;left:5px;top:.62em;width:8px;height:8px;border-radius:50%;background:var(--blue)}
+ol.rl{counter-reset:c}
+ol.rl li{counter-increment:c;position:relative;padding-left:34px;margin:9px 0}
+ol.rl li::before{content:counter(c);position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:12px;font-weight:800;display:grid;place-items:center}
+mark.hl{background:color-mix(in srgb,var(--sun) 55%,transparent);color:inherit;padding:0 4px;border-radius:5px;font-weight:700}
+.rich code{background:color-mix(in srgb,var(--ink) 11%,transparent);padding:1px 6px;border-radius:6px;font-size:.9em;font-family:ui-monospace,Menlo,Consolas,monospace}
+pre.cb{background:#10163a;color:#e8ecff;padding:12px;border-radius:12px;overflow-x:auto;font-size:13px;margin:8px 0;white-space:pre}
+.call{background:color-mix(in srgb,var(--sun) 30%,transparent);border-radius:12px;padding:10px 12px;margin:8px 0;font-weight:600}
+.rp{margin:6px 0}
+.tw{overflow-x:auto;margin:8px 0}
+.tw table{border-collapse:collapse;font-size:13px}
+.tw th,.tw td{border:1px solid var(--line);padding:6px 10px;text-align:left}
+.tw th{background:color-mix(in srgb,var(--blue) 20%,transparent)}
+.expl.rich{padding:8px}
+/* ---- Pro look: sticky header, bottom nav, hero, motion ---- */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:var(--bg)}
+.app{padding-bottom:calc(96px + env(safe-area-inset-bottom,0px))}
+.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--bg);padding-block:10px;margin-bottom:6px}
+.top h1{font-size:22px;letter-spacing:-.01em;text-transform:none;font-weight:800}
+.card,.tile{border:1px solid var(--line)}
+.card{border-radius:20px;box-shadow:0 10px 30px rgba(24,40,100,.06)}
+.tile{border-radius:20px}
+#nav{position:fixed;left:0;right:0;bottom:0;z-index:25;background:color-mix(in srgb,var(--card) 92%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px max(10px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(10px,env(safe-area-inset-left,0px))}
+#navin{max-width:520px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+.nb{border:0;background:none;color:var(--muted);font-family:inherit;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px;border-radius:14px;cursor:pointer;transition:color .2s,background .2s,transform .12s}
+.nb .ic{width:24px;height:24px;stroke:currentColor;transition:transform .25s}
+.nb.on{color:var(--blue);background:color-mix(in srgb,var(--blue) 14%,transparent)}
+.nb.on .ic{transform:translateY(-2px) scale(1.08)}
+.hero{background:linear-gradient(135deg,var(--hero1),var(--hero2));color:#fff;border-radius:24px;padding:18px;margin-bottom:16px;box-shadow:0 16px 34px color-mix(in srgb,var(--hero2) 35%,transparent);position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-40px;top:-40px;width:150px;height:150px;border-radius:50%;background:rgba(255,255,255,.12)}
+.hl1{font-size:20px;font-weight:800;position:relative;overflow-wrap:anywhere}
+.hl2{opacity:.92;font-size:13px;margin:2px 0 12px;position:relative}
+.hbar{height:8px;background:rgba(255,255,255,.25);border-radius:6px;overflow:hidden;position:relative}
+.hbar i{display:block;height:100%;background:#fff;border-radius:6px;animation:grow .8s cubic-bezier(.2,.7,.3,1) both}
+.hmeta{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;font-weight:600;opacity:.95;margin-top:6px;position:relative}
+.stats,.stats3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px;position:relative}
+.stats3{margin-top:0;margin-bottom:14px}
+.st{border-radius:14px;padding:10px 6px;text-align:center}
+.hero .st{background:rgba(255,255,255,.16)}
+.stats3 .st{background:var(--card);border:1px solid var(--line)}
+.sv{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+.sl{font-size:11px;font-weight:600;opacity:.85}
+.disc.c-blue{background:color-mix(in srgb,var(--blue) 24%,transparent)}
+.disc.c-orange{background:color-mix(in srgb,var(--sun) 50%,transparent)}
+.disc.c-green{background:color-mix(in srgb,var(--green) 26%,transparent)}
+.disc.c-violet{background:color-mix(in srgb,var(--violet) 26%,transparent)}
+.tile.wide{border:1px solid var(--line)}
+.tile .tt{display:block}
+.view:not([hidden]){animation:vin .3s cubic-bezier(.2,.7,.3,1) both}
+@keyframes vin{from{opacity:0;transform:translateY(10px)}}
+.grid>.tile,.row3>.tile{animation:pop .45s cubic-bezier(.2,.7,.3,1) both;animation-delay:calc(var(--i,0)*60ms)}
+@keyframes pop{from{opacity:0;transform:translateY(14px) scale(.96)}}
+.btn,.tile,.opt,.pill,.nb{-webkit-tap-highlight-color:transparent}
+.btn:active,.tile:active,.opt:active,.pill:active,.nb:active{transform:scale(.97)}
+.tile{transition:transform .15s,box-shadow .2s}
+@media (hover:hover){.tile:hover{transform:translateY(-3px);box-shadow:0 14px 30px rgba(24,40,100,.12)}}
+.bar i{animation:grow .8s cubic-bezier(.2,.7,.3,1) both;transition:width .5s}
+@keyframes grow{from{width:0}}
+.opt{display:flex;align-items:center;gap:12px;transition:transform .12s,background .2s,border-color .2s}
+.ob{width:30px;height:30px;border-radius:50%;background:color-mix(in srgb,var(--ink) 9%,transparent);display:grid;place-items:center;font-weight:800;font-size:13px;flex:none}
+.ot{min-width:0;overflow-wrap:anywhere}
+.opt.right{animation:okp .5s}
+.opt.wrong{animation:shake .4s}
+.opt.right .ob{background:var(--green);color:#fff}
+.opt.wrong .ob{background:var(--red);color:#fff}
+@keyframes okp{40%{transform:scale(1.03)}}
+@keyframes shake{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
+.toast{animation:tin .25s both;bottom:calc(86px + env(safe-area-inset-bottom,0px))}
+@keyframes tin{from{opacity:0;transform:translate(-50%,12px)}}
+.chip.bump{animation:bump .4s}
+@keyframes bump{40%{transform:scale(1.15)}}
+.burst{position:fixed;left:50%;top:38%;width:0;height:0;z-index:40;pointer-events:none}
+.burst i{position:absolute;left:-5px;top:-5px;width:10px;height:10px;border-radius:50%;animation:fly .75s ease-out forwards}
+@keyframes fly{to{transform:rotate(var(--a)) translateY(calc(-1*var(--d)));opacity:0}}
+.seg button{transition:background .2s,color .2s}
+.pill{display:inline-flex;align-items:center;gap:6px}
+.pill .ic{width:16px;height:16px;stroke:currentColor}
+.tbar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.hrow{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 10px 10px 14px;margin-bottom:10px}
+.hopen{flex:1;min-width:0;text-align:left;background:none;border:0;color:var(--ink);font-family:inherit;cursor:pointer;padding:0}
+.hopen b{display:block;overflow-wrap:anywhere}
+.rk{font-size:18px}
+[hidden]{display:none!important}
+.hrow .btn{padding:8px 12px;font-size:13px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7M8 11h5"/></symbol>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M4 4h12v16H4z"/><path d="M7 9h6M7 13h4"/><path d="m16 15 5-9 2 1-5 9-3 1z" transform="translate(-2 0)"/></symbol>
+<symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17l.7 1.8L21.5 19.5l-1.8.7L19 22l-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+<symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 21h8"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+</defs></svg>
+
+<div class="app">
+  <div class="top" id="top">
+    <button class="back" id="backBtn" aria-label="Wapas" hidden></button>
+    <h1 id="title">Home</h1>
+    <span class="chip" id="walletChip" hidden><i class="coin"></i><span id="walletNum">0</span></span>
+    <button class="av" id="meAv" aria-label="Profile"></button>
+  </div>
+
+  <section class="view" id="v-setup" hidden></section>
+  <section class="view" id="v-home" hidden></section>
+  <section class="view" id="v-practice" hidden></section>
+  <section class="view" id="v-pyq" hidden></section>
+  <section class="view" id="v-notes" hidden></section>
+  <section class="view" id="v-tutor" hidden></section>
+  <section class="view" id="v-board" hidden></section>
+  <section class="view" id="v-profile" hidden></section>
+</div>
+<div id="toastBox"></div>
+<nav id="nav" aria-label="Main"><div id="navin"></div></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+function el(t,a={},...k){const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e[x]=v;else if(v!==false&&v!=null)e.setAttribute(x,v===true?'':v)}for(const c of k.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));return e}
+function ico(n){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('class','ic');s.innerHTML='<use href="#i-'+n+'"/>';return s}
+const TAGS=[{id:'t500',cost:500,name:'Starter',c:'#cd9b6a'},{id:'t1000',cost:1000,name:'Scholar',c:'#c4ccd6'},{id:'t1500',cost:1500,name:'Achiever',c:'#ffd24a'},{id:'t2000',cost:2000,name:'Champion',c:'#6fd6c2'},{id:'t3000',cost:3000,name:'Legend',c:'#f08fd0'}];
+const PREMIUM_AT=1500;
+const DEF={onboarded:false,subjects:[],wallet:0,score:0,tags:[],equipped:null,notes:[],pyqs:[],bank:{},seen:{},right:0,wrong:0};
+let S=JSON.parse(JSON.stringify(DEF));
+const KEY='padhai_saathi_v1';
+try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
+S.bank=S.bank||{};S.chats=S.chats||[];for(const k of Object.keys(S.bank))if(!/:(en|hi)$/.test(k))delete S.bank[k];
+let db=null,uid=null,sample=null,userNs=null,saveT=null,boardT=null;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}clearTimeout(saveT);saveT=setTimeout(backup,2500);clearTimeout(boardT);boardT=setTimeout(pushBoard,1500);paintTop()}
+const CH=180000;
+async function backup(){
+  if(!db||!uid)return;
+  try{
+    for(const s of S.subjects){if(s.synced)continue;const n=Math.max(1,Math.ceil(s.text.length/CH));
+      for(let k=0;k<n;k++)await db.collection('data/users/'+uid).doc('syl_'+s.id+'_'+k).set({text:s.text.slice(k*CH,(k+1)*CH)});
+      s.n=n;s.synced=true;}
+    try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+    const c=JSON.parse(JSON.stringify(S));c.subjects.forEach(s=>s.text='');c.bank={};c.chats=[];c.pyqs.forEach(p=>p.text=p.text.slice(0,6000));c.notes.forEach(p=>p.text=p.text.slice(0,6000));
+    await db.doc('data/users/'+uid+'/profile').set({state:JSON.stringify(c).slice(0,240000)});
+    const cl=S.chats.map(x=>({id:x.id,title:x.title,subjId:x.subjId,t:x.t,turns:x.turns.map(y=>({role:y.role,content:String(y.content).slice(0,4000)}))}));
+    while(cl.length>1&&JSON.stringify(cl).length>70000)cl.pop();
+    await db.doc('data/users/'+uid+'/chatlog').set({state:JSON.stringify(cl)});
+  }catch(e){}
+}
+async function restoreSubjects(){
+  for(const s of S.subjects){if(s.text&&s.text.length>0)continue;let t='';
+    for(let k=0;k<(s.n||1);k++){const d=await db.collection('data/users/'+uid).doc('syl_'+s.id+'_'+k).get();if(d.exists)t+=d.data().text||''}
+    s.text=t;s.synced=true}
+}
+async function pushBoard(){if(!db||!uid)return;try{await db.collection('board').doc(uid).set({score:S.score,tags:S.tags,equipped:S.equipped,t:Date.now()})}catch(e){}}
+const isPrem=()=>S.score>=PREMIUM_AT;
+let myName='Student';
+const ini=n=>(n||'S').trim().slice(0,1).toUpperCase();
+function toast(msg,kind=''){const t=el('div',{class:'toast '+kind},msg);$('#toastBox').append(t);setTimeout(()=>t.remove(),1600)}
+let shownCoins=null;
+const calm=()=>window.matchMedia&&matchMedia('(prefers-reduced-motion:reduce)').matches;
+function paintTop(){
+  const n=$('#walletNum');
+  if(shownCoins===null||calm()||shownCoins===S.wallet){n.textContent=S.wallet;shownCoins=S.wallet}
+  else{const from=shownCoins,to=S.wallet,t0=performance.now();shownCoins=to;const ch=n.parentElement;ch.classList.remove('bump');void ch.offsetWidth;ch.classList.add('bump');
+    const step=t=>{const k=Math.min(1,(t-t0)/500);n.textContent=Math.round(from+(to-from)*k);if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step)}
+  const a=$('#meAv');a.textContent=ini(myName);a.classList.toggle('premium',isPrem());
+}
+function burst(ok){
+  if(calm())return;const box=el('div',{class:'burst'});
+  for(let i=0;i<10;i++)box.append(el('i',{style:'--a:'+(i*36)+'deg;--d:'+Math.round(60+Math.random()*50)+'px;background:'+(ok?'var(--sun)':'var(--red)')}));
+  $('#toastBox').append(box);setTimeout(()=>box.remove(),800);
+}
+function tagChip(id){const t=TAGS.find(x=>x.id===id);if(!t)return null;const e=el('span',{class:'tag'},t.name);e.style.background=t.c;return e}
+function subj(id){return S.subjects.find(s=>s.id===id)}
+const VIEWS=['setup','home','practice','pyq','notes','tutor','board','profile'];
+const TITLES={setup:'Mera Syllabus',home:'Home',practice:'Practice',pyq:'Previous Questions',notes:'Notes',tutor:'AI Tutor',board:'Leaderboard',profile:'Profile'};
+let cur='home';
+const NAVMAP={home:'home',pyq:'home',notes:'home',setup:'home',practice:'practice',tutor:'tutor',board:'board',profile:'profile'};
+function go(v){
+  cur=v;VIEWS.forEach(x=>$('#v-'+x).hidden=x!==v);$('#title').textContent=TITLES[v];
+  $('#backBtn').hidden=!(v==='pyq'||v==='notes'||(v==='setup'&&S.onboarded));
+  $('#walletChip').hidden=(v==='home'||v==='setup');
+  $('#nav').hidden=(v==='setup'&&!S.onboarded);
+  document.querySelectorAll('.nb').forEach(b=>b.classList.toggle('on',b.dataset.v===NAVMAP[v]));
+  const f=R[v];if(f)f();window.scrollTo(0,0);
+}
+const R={};
+$('#backBtn').append(ico('back'));$('#backBtn').onclick=()=>go('home');
+[['home','home','Home'],['practice','target','Practice'],['tutor','spark','Tutor'],['board','trophy','Ranks'],['profile','user','Profile']].forEach(([v,i,l])=>$('#navin').append(el('button',{class:'nb','data-v':v,'aria-label':l,onclick:()=>go(v)},ico(i),el('span',{},l))));
+$('#meAv').onclick=()=>{if(S.onboarded)go('profile')};
+window.addEventListener('online',()=>{if(cur==='board'||cur==='home')go(cur)});window.addEventListener('offline',()=>{if(cur==='board')go(cur)});
+
+/* PDF/photo -> har page ka text. Text wale page seedha padhe jaate hain, scan/photo wale page AI ko dikha kar padhwaye jaate hain. */
+async function ocr(blobs,prog){
+  const lim=await sample.limits().catch(()=>null);
+  if(!lim||!lim.images)throw new Error('Scan wale pages AI se padhne ke liye image permission chahiye. Claude ke andar app kholo.');
+  const mx=Math.max(1,Math.min(lim.images.maxCount||3,4));const out=[];
+  for(let i=0;i<blobs.length;i+=mx){
+    const b=blobs.slice(i,i+mx);prog&&prog('AI page padh raha hai: '+Math.min(i+mx,blobs.length)+'/'+blobs.length);
+    const a=await sample.json('Ye '+b.length+' page ki images hain, order me. Har page ka poora text padhkar likho, jaisa likha hai waisa (Hindi ho ya English). Table ko text me likho. Diagram ya chart ko [Diagram: ek line me samjhao] likho. Reply sirf ek JSON array of '+b.length+' strings, har page ke liye ek.',{images:b,cache:false});
+    for(let j=0;j<b.length;j++)out.push(String((a&&a[j])||''));
+  }
+  return out;
+}
+async function pageJpeg(page){
+  const v0=page.getViewport({scale:1});const sc=Math.min(2.2,1500/Math.max(v0.width,v0.height));const vp=page.getViewport({scale:sc});
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const cx=c.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,c.width,c.height);
+  await page.render({canvasContext:cx,viewport:vp}).promise;
+  return await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+}
+async function ingestPages(f,prog){
+  if(f.type&&f.type.startsWith('image/')){
+    if(!aiReady())throw new Error('Photo padhne ke liye internet aur AI chahiye.');
+    return await ocr([f],prog);
+  }
+  if(!(/\.pdf$/i.test(f.name)||f.type==='application/pdf'))return [await f.text()];
+  if(!window.pdfjsLib)throw new Error('PDF reader load nahi hua. Page refresh karke dobara koshish karo.');
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  prog&&prog('PDF khol raha hoon...');
+  const d=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+  const n=Math.min(d.numPages,400),pages=new Array(n).fill(''),need=[];
+  for(let i=1;i<=n;i++){
+    prog&&prog('Page '+i+'/'+n+' scan ho raha hai');
+    const p=await d.getPage(i);const tc=await p.getTextContent();const t=tc.items.map(x=>x.str).join(' ').replace(/\s+/g,' ').trim();
+    if(t.length>=40)pages[i-1]=t;else need.push(i);
+  }
+  if(need.length){
+    if(!aiReady())throw new Error('Is PDF ke '+need.length+' page scan/photo jaise hain. Unhe padhne ke liye internet aur AI chahiye.');
+    const use=need.slice(0,80);const blobs=[];
+    for(let k=0;k<use.length;k++){prog&&prog('Page '+use[k]+' ki photo ban rahi hai ('+(k+1)+'/'+use.length+')');blobs.push(await pageJpeg(await d.getPage(use[k])))}
+    const txt=await ocr(blobs,prog);use.forEach((pn,k)=>pages[pn-1]=txt[k]);
+    if(need.length>80)prog&&prog('Pehle 80 scan page padhe gaye.');
+  }
+  return pages;
+}
+async function readFile(f,prog){const p=await ingestPages(f,prog);const t=p.map((x,i)=>x.trim()?x:'').filter(Boolean).join('\n\n');if(t.trim().length<20)throw new Error('Is file se text nahi nikla. Text paste kar do.');return t}
+async function readPages(f,prog){const p=await ingestPages(f,prog);const t=p.filter(x=>x.trim());if(!t.length)throw new Error('Is file se text nahi nikla. Text paste kar do.');return t}
+function pickText(text,n){
+  if(text.length<=n)return text;
+  const pg=text.split('\f');
+  if(pg.length<3){const st=Math.floor(Math.random()*(text.length-n));return text.slice(st,st+n)}
+  let out='';const idx=[...pg.keys()].sort(()=>Math.random()-.5);
+  for(const i of idx){if(out.length>=n)break;out+=pg[i].slice(0,2500)+'\n\n'}
+  return out;
+}
+function relevantText(text,q,n){
+  if(text.length<=n)return text;
+  const pg=text.split('\f');const w=(q.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[]);
+  const sc=pg.map((p,i)=>{const l=p.toLowerCase();let s=0;for(const x of w)if(l.includes(x))s++;return{i,s}}).sort((a,b)=>b.s-a.s);
+  let out='';for(const o of sc){if(out.length>=n)break;out+=pg[o.i].slice(0,2500)+'\n\n'}
+  return out||text.slice(0,n);
+}
+
+/* ---------- Syllabus setup ---------- */
+R.setup=function(){
+  const v=$('#v-setup');v.replaceChildren();
+  v.append(el('div',{class:'card'},el('h3',{},'Apna syllabus daalo'),el('div',{class:'muted'},'Har subject ka naam likho aur uska PDF ya notes daalo. App ke saare sawaal isi syllabus se banenge.')));
+  const nameI=el('input',{type:'text',id:'sbName',placeholder:'Subject ka naam (jaise Polity)'});
+  const txt=el('textarea',{id:'sbText',placeholder:'Ya yaha notes / syllabus paste karo'});
+  const fi=el('input',{type:'file',id:'sbFile',multiple:true,accept:'.pdf,.txt,.md,text/plain,application/pdf,image/*'});
+  const msg=el('div',{class:'muted',id:'sbMsg'});
+  const add=el('button',{class:'btn full',onclick:async()=>{
+    const name=nameI.value.trim();if(!name){msg.textContent='Pehle subject ka naam likho.';return}
+    let pages=[];
+    try{for(const f of fi.files){add.disabled=true;pages=pages.concat(await readPages(f,m=>msg.textContent=m))}}
+    catch(e){msg.textContent=e.message;add.disabled=false;return}
+    add.disabled=false;
+    if(txt.value.trim())pages.push(txt.value.trim());
+    const text=pages.join('\n\f').slice(0,450000);
+    if(text.trim().length<20){msg.textContent='Syllabus ya notes kuch to daalo.';return}
+    S.subjects.push({id:'s'+Date.now(),name,text,np:pages.length,synced:false});save();toast(pages.length+' page save ho gaye','good');R.setup()
+  }},'Subject jodo');
+  v.append(el('div',{class:'card'},nameI,el('div',{style:'height:10px'}),fi,el('div',{style:'height:10px'}),txt,el('div',{style:'height:10px'}),add,msg));
+  if(S.subjects.length){
+    const l=el('div',{class:'card'},el('h3',{},'Tumhare subjects'));
+    S.subjects.forEach(s=>{const del=el('button',{class:'btn alt','aria-label':'Hatao '+s.name},'Hatao');let sure=false;del.onclick=()=>{if(!sure){sure=true;del.textContent='Pakka?';return}S.subjects=S.subjects.filter(x=>x.id!==s.id);save();R.setup()};l.append(el('div',{class:'item row'},el('div',{class:'grow'},el('b',{},s.name),el('div',{class:'muted'},(s.np||'')+(s.np?' page · ':'')+Math.round(s.text.length/1000)+'k characters · '+(s.synced?'hamesha ke liye save':'save ho raha hai'))),del))});
+    l.append(el('div',{style:'height:10px'}),el('button',{class:'btn full',onclick:()=>{S.onboarded=true;save();go('home')}},'Syllabus ready, shuru karo'));
+    v.append(l);
+  }
+};
+
+/* ---------- Rich text: AI ke markdown ko icon cards me badalna ---------- */
+function inl(parent,s){
+  const re=/(\*\*([^*]+?)\*\*|`([^`]+?)`|(?<![*\w])\*([^*\s][^*]*?)\*(?![*\w]))/g;
+  let i=0,m;
+  const plain=x=>x.replace(/\*\*/g,'');
+  while((m=re.exec(s))){
+    if(m.index>i)parent.append(plain(s.slice(i,m.index)));
+    if(m[2]!==undefined)parent.append(el('mark',{class:'hl'},m[2]));
+    else if(m[3]!==undefined)parent.append(el('code',{},m[3]));
+    else parent.append(el('em',{},m[4]));
+    i=m.index+m[0].length;
+  }
+  if(i<s.length)parent.append(plain(s.slice(i)));
+}
+const EMO=/^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)\s*/u;
+function md(text){
+  const root=document.createDocumentFragment();
+  let sec=null,list=null,ltype='',n=0,code=null,tbl=null,head=true;
+  const body=()=>sec||root;
+  const flushCode=()=>{if(code){body().append(el('pre',{class:'cb'},code.join('\n')));code=null}};
+  for(const ln of String(text).replace(/\r/g,'').split('\n')){
+    const t=ln.trim();
+    if(/^```/.test(t)){if(code)flushCode();else code=[];continue}
+    if(code){code.push(ln);continue}
+    if(!/^\|.*\|$/.test(t))tbl=null;
+    const h=t.match(/^#{1,4}\s+(.*)$/);
+    if(h){
+      list=null;let title=h[1].replace(/\*\*/g,'');let ic='';
+      const e=title.match(EMO);if(e){ic=e[1];title=title.slice(e[0].length)}
+      const tt=el('span',{class:'stt'});inl(tt,title);
+      sec=el('div',{class:'sec s'+(n++%4)},el('div',{class:'sh'},el('span',{class:'eico'},ic||'📌'),tt));
+      root.append(sec);continue;
+    }
+    if(!t){list=null;continue}
+    if(/^\|.*\|$/.test(t)){
+      list=null;
+      if(/^\|[\s:|-]+\|$/.test(t))continue;
+      if(!tbl){tbl=el('table');body().append(el('div',{class:'tw'},tbl));head=true}
+      const tr=el('tr');t.slice(1,-1).split('|').forEach(c=>{const cell=el(head?'th':'td');inl(cell,c.trim());tr.append(cell)});
+      tbl.append(tr);head=false;continue;
+    }
+    const q=t.match(/^>\s?(.*)$/);
+    if(q){list=null;const c=el('div',{class:'call'});inl(c,q[1]);body().append(c);continue}
+    const b=t.match(/^[-*•]\s+(.*)$/),o=t.match(/^(\d+)[.)]\s+(.*)$/);
+    if(b||o){
+      const ty=b?'ul':'ol';
+      if(!list||ltype!==ty){list=el(ty,{class:'rl'});ltype=ty;body().append(list)}
+      const li=el('li');inl(li,b?b[1]:o[2]);list.append(li);continue;
+    }
+    list=null;const p=el('p',{class:'rp'});inl(p,t);body().append(p);
+  }
+  flushCode();
+  return root;
+}
+function paintRich(node,text){node.replaceChildren(md(text))}
+function richBubble(text){const b=el('div',{class:'bubble ai rich'});paintRich(b,text);return b}
+function richBox(text,cls){const b=el('div',{class:cls+' rich'});paintRich(b,text);return b}
+function tutorRules(s,m){
+  return 'Tum ek bahut pyaare, dhairya wale teacher ho. Student ko har cheez sabse aasaan Hinglish me samjhao, jaise dost ko samjha rahe ho. Jawab SIRF is markdown format me likho. Koi lamba paragraph ya script jaisa likhna nahi.\n\n'
+  +'Har jawab ke sections (har heading me ek matching emoji rakho):\n'
+  +'## 🎯 Seedha Jawab (1-2 chhoti line)\n'
+  +'## 💡 Aasaan Example (roz-marra ki analogy, 2-3 line)\n'
+  +'## 📝 Step by Step (numbered list 1. 2. 3., har step ek chhoti line)\n'
+  +'## ⭐ Yaad Rakho (3-5 bullets, har bullet me ek **key word** bold)\n'
+  +'> 🔥 Exam tip ya yaad rakhne ki trick (ek line)\n'
+  +'## ❓ Check Karo (ek chhota sawaal taaki doubt na bache)\n\n'
+  +'Niyam: har bullet chhota rakho (max 2 line). Important shabd **bold** karo. Mushkil shabd ka matlab bracket me likho. Code ho to ``` block me. Agar student topics ya padhne ki list maange, to har topic ko alag section "## 📚 Topic ka naam" me do, uske neeche chhote bullets, aur ek bullet me importance likho: 🔥 Bahut zaroori, ⭐ Zaroori ya 🌱 Kam. Table sirf tab jab do cheezon ki comparison ho.\n'
+  +(s?'\nStudent ka syllabus ('+s.name+'). Jawab isi ke hisaab se do:\n"""'+relevantText(s.text,m,6000)+'"""\n':'')
+  +'\nAb student ke sawaal ka jawab do.';
+}
+
+/* ---------- Home ---------- */
+function dayKey(d){d=d||new Date();return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()}
+function streakNow(){if(!S.lastDay)return 0;if(S.lastDay===dayKey())return S.streak||0;const y=new Date();y.setDate(y.getDate()-1);return S.lastDay===dayKey(y)?(S.streak||0):0}
+function todayN(){return S.lastDay===dayKey()?(S.todayN||0):0}
+function stat(icon,val,label){return el('div',{class:'st'},el('div',{class:'sv'},String(val)),el('div',{class:'sl'},icon+' '+label))}
+function tile(cls,icon,label,sub,fn,col,i){return el('button',{class:'tile '+cls,style:'--i:'+(i||0),onclick:fn},el('span',{class:'disc '+(col||'')},ico(icon)),sub?el('span',{class:'tt'},label,el('small',{},sub)):label)}
+R.home=function(){
+  const v=$('#v-home');v.replaceChildren();
+  const first=(myName||'Student').split(' ')[0],goal=10,done=Math.min(goal,todayN());
+  const nt=TAGS.find(t=>!S.tags.includes(t.id));
+  const total=S.right+S.wrong,acc=total?Math.round(S.right*100/total)+'%':'-';
+  v.append(el('div',{class:'hero'},
+    el('div',{class:'hl1'},'Namaste, '+first+' 👋'),
+    el('div',{class:'hl2'},done>=goal?'Aaj ka goal poora! Shabash.':'Aaj ka goal: '+goal+' sawaal solve karo'),
+    el('div',{class:'hbar'},el('i',{style:'width:'+(done*100/goal)+'%'})),
+    el('div',{class:'hmeta'},el('span',{},done+'/'+goal+' aaj'),el('span',{},nt?nt.name+' tag: '+Math.min(S.wallet,nt.cost)+'/'+nt.cost+' coins':'Saare tags mil gaye 🎉')),
+    el('div',{class:'stats'},stat('🪙',S.wallet,'Coins'),stat('🔥',streakNow(),'Din streak'),stat('🎯',acc,'Accuracy'))));
+  if(!navigator.onLine)v.append(el('div',{class:'warn'},'Offline mode: saved sawaal aur notes chalenge. AI Tutor aur Leaderboard internet par khulenge.'));
+  const g=el('div',{class:'grid'});
+  g.append(tile('wide','target','Question Practice','MCQ aur Long Answer, subject-wise. Sahi = +10, galat = -4 coins',()=>go('practice'),'c-blue',0));
+  g.append(tile('','book','Previous year questions',null,()=>go('pyq'),'c-orange',1));
+  g.append(tile('','note','Notes',null,()=>go('notes'),'c-green',2));
+  g.append(tile('wide','spark','AI Tutor','Kuch bhi poocho, sabse aasaan tarike se samjhega',()=>go('tutor'),'c-violet',3));
+  v.append(g);
+  const r=el('div',{class:'row3'});
+  r.append(tile('sm','trophy','Leaderboard',null,()=>go('board'),'',4));
+  r.append(tile('sm','user','Profile & Tags',null,()=>go('profile'),'',5));
+  r.append(tile('sm','gear','Syllabus',null,()=>go('setup'),'',6));
+  v.append(r);
+};
+</script>
+<script>
+/* ---------- AI helpers ---------- */
+const NOAI='AI setup nahi hua. Profile me AI setup kholkar free key daalo.';
+function aiReady(){return !!sample&&navigator.onLine}
+const okMcq=q=>q&&q.q&&Array.isArray(q.options)&&q.options.length===4&&Number.isInteger(q.answer)&&q.answer>=0&&q.answer<4;
+const okLong=q=>q&&q.q&&q.model;
+const LNG={
+ hi:{name:'simple Hindi (Devanagari script)',lbl:'हिन्दी',btn:'🔄 English में देखो',h1:'## ✅ सही क्यों',h2:'## ❌ बाकी क्यों गलत',h3:'> 💡 याद रखने की ट्रिक',right:'सही जवाब!',wrong:'गलत। सही जवाब: ',good:'बढ़िया जवाब',more:'थोड़ा और सुधार चाहिए',mdl:'मॉडल उत्तर',f:'## ✅ क्या सही था, ## ⚠️ क्या छूट गया, ## 🛠️ कैसे सुधारें'},
+ en:{name:'simple English',lbl:'English',btn:'🔄 हिन्दी में देखो',h1:'## ✅ Why it is correct',h2:'## ❌ Why the others are wrong',h3:'> 💡 Memory trick',right:'Correct!',wrong:'Wrong. Correct answer: ',good:'Great answer',more:'Needs some improvement',mdl:'Model answer',f:'## ✅ What was right, ## ⚠️ What was missing, ## 🛠️ How to improve'}
+};
+const LANG=()=>S.lang==='hi'?'hi':'en';
+async function gen(s,type,n,style,lang){
+  const L=LNG[lang]||LNG.en;
+  const seen=(S.seen[s.id]||[]).slice(-25).join(' | ');
+  const spec=type==='mcq'?'{"q":string,"options":[exactly 4 strings],"answer":index 0-3,"why":"short markdown: '+L.h1+' (bullets), '+L.h2+' (bullets), '+L.h3+'. Key words in **bold**"}':'{"q":string,"model":"model answer, short markdown bullets, key words in **bold**","points":[3-5 key points an ideal answer must contain]}';
+  const p='Tum ek exam coach ho. Subject: '+s.name+'.\nStudent ka syllabus/notes:\n"""'+pickText(s.text,7000)+'"""\n\n'+n+' aise '+(type==='mcq'?'MCQ':'long answer')+' sawaal banao jo isi syllabus se hon aur exam me aane ke sabse zyada chance wale hon (important aur bar-bar poochhe jaane wale topics). '+(style||'')+' Ye pehle pooche ja chuke hain, repeat mat karo: '+(seen||'koi nahi')+'.\nIMPORTANT: sawaal, options, explanation aur model answer sab '+L.name+' me likho. Reply sirf ek JSON array, har item is shape me: '+spec;
+  const a=await sample.json(p,{cache:false});
+  return (Array.isArray(a)?a:[]).filter(type==='mcq'?okMcq:okLong).map(x=>{x.lang=lang;return x});
+}
+function bankKey(id,t,l){return id+':'+t+':'+(l||LANG())}
+function popBank(s,t,n,l){const k=bankKey(s.id,t,l);S.bank[k]=S.bank[k]||[];return S.bank[k].splice(0,n)}
+
+/* ---------- Practice ---------- */
+let P={src:null,type:'mcq',qs:[],i:0,done:false,net:0,busy:false,err:''};
+function sources(){return S.subjects}
+R.practice=function(){
+  const v=$('#v-practice');v.replaceChildren();
+  if(!S.subjects.length&&!P.src){v.append(el('div',{class:'card'},'Pehle syllabus daalo.',el('div',{style:'height:10px'}),el('button',{class:'btn',onclick:()=>go('setup')},'Syllabus daalo')));return}
+  if(P.qs.length&&!P.done){drawQ(v);return}
+  if(P.done){drawSummary(v);return}
+  const pills=el('div',{class:'pills'});
+  if(P.src&&!subj(P.src.id))pills.append(el('button',{class:'pill on'},P.src.name));
+  S.subjects.forEach(s=>pills.append(el('button',{class:'pill'+(P.src&&P.src.id===s.id?' on':''),onclick:()=>{P.src=s;R.practice()}},s.name)));
+  v.append(el('div',{class:'muted',style:'margin-bottom:6px'},'Subject chuno'),pills);
+  const seg=el('div',{class:'seg'},el('button',{class:P.type==='mcq'?'on':'',onclick:()=>{P.type='mcq';R.practice()}},'MCQ'),el('button',{class:P.type==='long'?'on':'',onclick:()=>{P.type='long';R.practice()}},'Long Answer'));
+  v.append(seg,el('div',{class:'muted',style:'margin:2px 0 6px'},'Sawaal ki bhasha · प्रश्न की भाषा'),el('div',{class:'seg'},el('button',{class:LANG()==='hi'?'on':'',onclick:()=>{S.lang='hi';save();R.practice()}},'हिन्दी'),el('button',{class:LANG()==='en'?'on':'',onclick:()=>{S.lang='en';save();R.practice()}},'English')));
+  const go1=el('button',{class:'btn full',disabled:!P.src||P.busy,onclick:()=>startRound()},P.busy?'Sawaal ban rahe hain...':'Practice shuru karo');
+  v.append(go1);
+  if(P.err)v.append(el('div',{class:'warn',style:'margin-top:12px'},P.err));
+  const k=P.src?(S.bank[bankKey(P.src.id,P.type)]||[]).length:0;
+  v.append(el('div',{class:'muted',style:'margin-top:12px'},'Offline ke liye '+k+' saved sawaal. Online hone par app naye sawaal pehle se bhar leta hai.'));
+  const total=S.right+S.wrong;
+  v.append(el('div',{class:'card',style:'margin-top:14px'},el('b',{},'Tumhara record'),el('div',{class:'muted'},S.right+' sahi, '+S.wrong+' galat'+(total?' ('+Math.round(S.right*100/total)+'% accuracy)':''))));
+};
+async function startRound(){
+  P.err='';P.busy=true;R.practice();
+  const lang=LANG();
+  try{
+    const s=P.src,k=bankKey(s.id,P.type,lang);let have=(S.bank[k]||[]).length;
+    if(have<5&&aiReady()){const more=await gen(s,P.type,P.type==='mcq'?8:5,s.style,lang);S.bank[k]=(S.bank[k]||[]).concat(more)}
+    else if(have<5&&!have){P.err=aiReady()?'':(sample?'Internet nahi hai aur saved sawaal bhi nahi hain. Online hokar ek baar practice shuru karo.':NOAI)}
+    const qs=popBank(s,P.type,5,lang);
+    if(!qs.length){P.busy=false;P.err=P.err||'Sawaal nahi ban paaye. Dobara koshish karo.';R.practice();return}
+    P.qs=qs;P.i=0;P.done=false;P.net=0;save();
+  }catch(e){P.err=e&&e.code==='not_granted'?'AI key sahi nahi hai. Profile me AI setup check karo.':'Sawaal banane me dikkat aayi. Dobara koshish karo.'}
+  P.busy=false;R.practice();
+}
+function reward(ok,q){
+  if(ok){S.wallet+=10;S.score+=10;S.right++;P.net+=10;toast('+10 coins','good')}
+  else{const d=Math.min(4,S.wallet);S.wallet-=d;S.score=Math.max(0,S.score-4);S.wrong++;P.net-=4;toast('-4 coins','bad')}
+  const d0=dayKey();if(S.lastDay!==d0){S.streak=(S.lastDay===dayKey(new Date(Date.now()-864e5)))?(S.streak||0)+1:1;S.lastDay=d0;S.todayN=0}S.todayN=(S.todayN||0)+1;burst(ok);
+  const k=P.src.id;S.seen[k]=(S.seen[k]||[]).concat(q.q.slice(0,120)).slice(-40);save();
+}
+function nextQ(){P.i++;if(P.i>=P.qs.length)P.done=true;R.practice()}
+function askTutor(text){if(T.busy){toast('Pehle jawab poora hone do');return}T.turns=[];T.id=null;T.hist=false;T.seed=text;go('tutor')}
+function qView(q){const l=q.show||q.lang||'en';return (l===(q.lang||'en')||!q.tr||!q.tr[l])?q:Object.assign({},q,q.tr[l])}
+async function translateQ(q,to){
+  const src={q:q.q};['options','why','model','points'].forEach(k=>{if(q[k]!=null)src[k]=q[k]});
+  const r=await sample.json('Translate this exam question into '+LNG[to].name+'. Keep technical terms and proper nouns accurate. Keep the options in the same order and keep all markdown symbols (##, -, **, >, emojis) as they are. Reply with only a JSON object with exactly the same keys as this input:\n'+JSON.stringify(src));
+  if(!r||typeof r.q!=='string'||(src.options&&!(Array.isArray(r.options)&&r.options.length===src.options.length)))throw new Error('bad translation');
+  const o={q:r.q};['options','why','model','points'].forEach(k=>{if(src[k]!=null&&r[k]!=null)o[k]=r[k]});
+  q.tr=q.tr||{};q.tr[to]=o;
+}
+function drawQ(v){
+  const q=P.qs[P.i];
+  v.append(el('div',{class:'muted'},P.src.name+' · Sawaal '+(P.i+1)+'/'+P.qs.length),el('div',{class:'bar'},el('i',{style:'width:'+(P.i*100/P.qs.length)+'%'})));
+  const c=el('div',{class:'card',style:'margin-top:12px'});v.append(c);
+  const st={done:false,chosen:-1,ok:false,fb:'',ans:'',busy:false,conv:false};
+  const curLang=()=>q.show||q.lang||'en';
+  const expl=(V,T_)=>P.type==='mcq'
+    ?(st.ok?'## 🎉 '+T_.right+'\n':'## ❌ '+T_.wrong+V.options[q.answer]+'\n')+(V.why||'')
+    :(st.ok?'## 🎉 '+T_.good:'## 💪 '+T_.more)+'\n'+st.fb+'\n\n## 📖 '+T_.mdl+'\n'+(V.model||'');
+  const check=async()=>{
+    const ans=st.ans.trim();if(ans.length<10){toast('Thoda aur likho');return}
+    if(!aiReady()){toast('Check karne ke liye internet chahiye');return}
+    st.busy=true;build();
+    const T_=LNG[curLang()],V=qView(q);
+    try{
+      const r=await sample.json('Tum ek teacher ho. Sawaal: '+V.q+'\nModel answer: '+V.model+'\nKey points: '+(V.points||[]).join('; ')+'\nStudent ka jawab: '+ans+'\n\nStudent ka jawab check karo (jawab kisi bhi bhasha me ho sakta hai). correct=true tabhi jab zyadatar key points sahi aaye. Feedback '+T_.name+' me likho. Reply sirf JSON: {"correct":true/false,"feedback":"markdown: '+T_.f+'. Chhote bullets, key words in **bold**"}',{modelTier:'default',cache:false});
+      st.done=true;st.ok=!!r.correct;st.fb=String(r.feedback||'');st.busy=false;reward(st.ok,q);build();
+    }catch(e){st.busy=false;build();toast('Check nahi ho paya, dobara dabao')}
+  };
+  const build=()=>{
+    const V=qView(q),cl=curLang(),T_=LNG[cl],other=cl==='hi'?'en':'hi';
+    c.replaceChildren();
+    const cb=el('button',{class:'pill',disabled:st.conv||st.busy,onclick:async()=>{
+      if(!(q.tr&&q.tr[other])){
+        if(!aiReady()){toast('Convert karne ke liye internet chahiye');return}
+        st.conv=true;build();
+        try{await translateQ(q,other)}catch(e){st.conv=false;build();toast('Convert nahi ho paya, dobara dabao');return}
+        st.conv=false;
+      }
+      q.show=other;build();
+    }},st.conv?'Convert ho raha hai...':LNG[other].btn);
+    c.append(el('div',{class:'row',style:'justify-content:space-between;margin-bottom:8px'},el('span',{class:'muted'},T_.lbl),cb));
+    c.append(el('h3',{},V.q));
+    if(P.type==='mcq'){
+      V.options.forEach((o,idx)=>{
+        c.append(el('button',{class:'opt'+(st.done&&idx===q.answer?' right':'')+(st.done&&idx===st.chosen&&!st.ok?' wrong':''),onclick:()=>{
+          if(st.done)return;st.done=true;st.chosen=idx;st.ok=idx===q.answer;reward(st.ok,q);build();
+        }},el('span',{class:'ob'},String.fromCharCode(65+idx)),el('span',{class:'ot'},o)));
+      });
+    }else{
+      const ta=el('textarea',{id:'lAns',placeholder:'Apna jawab apne shabdon me likho...',disabled:st.done||st.busy});ta.value=st.ans;
+      ta.oninput=()=>{st.ans=ta.value};
+      c.append(ta);
+      if(!st.done)c.append(el('button',{class:'btn full',style:'margin-top:10px',disabled:st.busy,onclick:check},st.busy?'Check ho raha hai...':'Check karo'));
+    }
+    if(st.done)c.append(richBox(expl(V,T_),'expl'),el('div',{class:'row',style:'margin-top:12px'},
+      el('button',{class:'btn alt',onclick:()=>askTutor('Is sawaal ko bahut aasaan tarike se samjhao: '+V.q)},'AI se aur samjho'),
+      el('button',{class:'btn',onclick:nextQ},P.i+1>=P.qs.length?'Result dekho':'Agla sawaal')));
+  };
+  build();
+}
+function drawSummary(v){
+  v.append(el('div',{class:'card'},el('h3',{},'Round poora'),el('div',{style:'font-size:28px;font-weight:800'},(P.net>=0?'+':'')+P.net+' coins'),el('div',{class:'muted'},'Wallet: '+S.wallet+' · Total score: '+S.score)));
+  v.append(el('button',{class:'btn full',onclick:()=>{P.qs=[];P.done=false;startRound()}},'Aur sawaal'),el('div',{style:'height:10px'}),el('button',{class:'btn alt full',onclick:()=>{P.qs=[];P.done=false;R.practice()}},'Subject badlo'));
+}
+
+/* ---------- AI Tutor ---------- */
+let T={turns:[],seed:'',subjId:'',busy:false,ctl:null,id:null,hist:false};
+const chatById=id=>S.chats.find(c=>c.id===id);
+function newChat(){if(T.busy){toast('Pehle jawab poora hone do');return}T.turns=[];T.id=null;T.hist=false;R.tutor()}
+function ago(t){const m=Math.round((Date.now()-t)/60000);if(m<1)return 'abhi';if(m<60)return m+' min pehle';const h=Math.round(m/60);if(h<24)return h+' ghante pehle';const d=Math.round(h/24);return d<30?d+' din pehle':new Date(t).toLocaleDateString()}
+function saveChat(m){
+  if(!T.id){T.id='c'+Date.now();S.chats.unshift({id:T.id,title:m.replace(/\s+/g,' ').slice(0,50),subjId:T.subjId,t:Date.now(),turns:T.turns})}
+  const c=chatById(T.id);if(c){c.turns=T.turns;c.t=Date.now()}
+  S.chats.sort((a,b)=>b.t-a.t);S.chats=S.chats.slice(0,60);save();
+}
+function drawHist(v){
+  if(!S.chats.length){v.append(el('div',{class:'card'},el('h3',{},'Abhi koi chat nahi'),el('div',{class:'muted'},'AI Tutor se baat karoge to har chat yaha save hogi aur kabhi bhi wapas khol sakoge.'),el('div',{style:'height:10px'}),el('button',{class:'btn',onclick:newChat},'Pehla sawaal poochho')));return}
+  v.append(el('div',{class:'muted',style:'margin-bottom:8px'},'Chat par tap karke use kholo aur wahi se aage poochho.'));
+  S.chats.forEach(c=>{
+    const sj=subj(c.subjId),n=c.turns.filter(x=>x.role==='user').length;
+    const del=el('button',{class:'btn alt','aria-label':'Chat hatao'},'Hatao');let sure=false;
+    del.onclick=()=>{if(!sure){sure=true;del.textContent='Pakka?';return}
+      if(T.id===c.id){T.id=null;T.turns=[]}
+      S.chats=S.chats.filter(x=>x.id!==c.id);save();R.tutor()};
+    v.append(el('div',{class:'hrow'},
+      el('button',{class:'hopen',onclick:()=>{if(T.busy){toast('Pehle jawab poora hone do');return}T.turns=c.turns;T.id=c.id;T.subjId=c.subjId||'';T.hist=false;R.tutor()}},
+        el('b',{},c.title||'Chat'),el('span',{class:'muted'},(sj?sj.name+' · ':'')+n+' sawaal · '+ago(c.t))),del));
+  });
+}
+R.tutor=function(){
+  const v=$('#v-tutor');v.replaceChildren();
+  v.append(el('div',{class:'tbar'},
+    el('button',{class:'pill'+(T.hist?' on':''),onclick:()=>{T.hist=!T.hist;R.tutor()}},ico('clock'),'History ('+S.chats.length+')'),
+    el('button',{class:'pill',onclick:newChat},ico('plus'),'Naya chat')));
+  if(T.hist){drawHist(v);return}
+  if(!sample)v.append(el('div',{class:'warn'},NOAI));
+  else if(!navigator.onLine)v.append(el('div',{class:'warn'},'Offline ho. Naye sawaal ke liye internet chahiye, par purani chats History me dekh sakte ho.'));
+  const pills=el('div',{class:'pills'},el('button',{class:'pill'+(!T.subjId?' on':''),onclick:()=>{T.subjId='';R.tutor()}},'Koi bhi'));
+  S.subjects.forEach(s=>pills.append(el('button',{class:'pill'+(T.subjId===s.id?' on':''),onclick:()=>{T.subjId=s.id;R.tutor()}},s.name)));
+  v.append(pills);
+  const log=el('div',{id:'tLog'});v.append(log);
+  if(!T.turns.length)log.append(richBubble('## 👋 Namaste!\n- Koi bhi **sawaal ya doubt** poochho\n- Main use **sabse aasaan tarike** se samjhaunga\n> 💡 Upar subject chuno, to jawab tumhare syllabus se aayega'));
+  T.turns.forEach(t=>log.append(t.role==='user'?el('div',{class:'bubble me'},t.content):richBubble(t.content)));
+  const ta=el('textarea',{id:'tIn',placeholder:'Apna sawaal ya doubt likho...',style:'min-height:70px'});ta.value=T.seed;T.seed='';
+  const send=el('button',{class:'btn grow',onclick:async()=>{
+    const m=ta.value.trim();if(!m||T.busy)return;
+    if(!sample){toast('AI abhi available nahi hai');return}
+    ta.value='';
+    const s=subj(T.subjId);
+    const rules=tutorRules(s,m);
+    T.turns.push({role:'user',content:m});
+    log.append(el('div',{class:'bubble me'},m));const b=richBubble('Soch raha hoon...');log.append(b);
+    T.busy=true;send.disabled=true;stop.hidden=false;T.ctl=new AbortController();
+    let keep=false;
+    try{
+      const msgs=[{role:'user',content:rules},...T.turns.slice(-12)];
+      const r=await sample(msgs,{cache:false,signal:T.ctl.signal,onText:({text})=>{paintRich(b,text)}});
+      T.turns.push({role:'assistant',content:r.text});keep=true;
+    }catch(e){
+      if(e&&e.text){paintRich(b,e.text);T.turns.push({role:'assistant',content:e.text});keep=true}
+      else{paintRich(b,e&&e.code==='cancelled'?'Roka gaya.':'Jawab nahi aaya. Dobara bhejo.');T.turns.pop()}
+    }
+    T.busy=false;send.disabled=false;stop.hidden=true;
+    if(keep)saveChat(m);
+  }},'Bhejo');
+  const stop=el('button',{class:'btn alt',hidden:true,onclick:()=>T.ctl&&T.ctl.abort()},'Roko');
+  v.append(el('div',{class:'card',style:'margin-top:8px'},ta,el('div',{class:'row',style:'margin-top:10px'},send,stop)));
+};
+
+/* ---------- Notes ---------- */
+function subjOptions(sel){const s=el('select',{id:'sel'+Math.random().toString(36).slice(2,6)},el('option',{value:''},'Subject (optional)'));S.subjects.forEach(x=>s.append(el('option',{value:x.id},x.name)));return s}
+R.notes=function(){
+  const v=$('#v-notes');v.replaceChildren();
+  const sel=subjOptions(),ti=el('input',{type:'text',id:'nTitle',placeholder:'Note ka title'}),tx=el('textarea',{id:'nText',placeholder:'Apne notes yaha likho ya paste karo'});
+  const fi=el('input',{type:'file',id:'nFile',accept:'.pdf,.txt,.md,text/plain,application/pdf,image/*'});
+  const add=el('button',{class:'btn full',onclick:async()=>{
+    let text=tx.value.trim();
+    try{if(fi.files[0])text=(text+'\n'+await readFile(fi.files[0])).trim()}catch(e){toast(e.message);return}
+    if(text.length<10||!ti.value.trim()){toast('Title aur note dono daalo');return}
+    S.notes.unshift({id:'n'+Date.now(),title:ti.value.trim(),subjId:sel.value,text:text.slice(0,30000)});save();R.notes();
+  }},'Note save karo');
+  v.append(el('div',{class:'card'},el('h3',{},'Naya note'),ti,el('div',{style:'height:8px'}),sel,el('div',{style:'height:8px'}),tx,el('div',{style:'height:8px'}),fi,el('div',{style:'height:10px'}),add));
+  const l=el('div',{class:'card'},el('h3',{},'Mere notes'));
+  if(!S.notes.length)l.append(el('div',{class:'muted'},'Abhi koi note nahi. Note daalo, phir uspar AI se sawaal puchwao.'));
+  S.notes.forEach(n=>{
+    const del=el('button',{class:'btn alt'},'Hatao');let sure=false;del.onclick=()=>{if(!sure){sure=true;del.textContent='Pakka?';return}S.notes=S.notes.filter(x=>x.id!==n.id);save();R.notes()};
+    const sj=subj(n.subjId);
+    l.append(el('div',{class:'item'},el('b',{},n.title),el('div',{class:'muted'},(sj?sj.name+' · ':'')+n.text.slice(0,90).replace(/\s+/g,' ')+'...'),
+      el('div',{class:'row',style:'margin-top:8px'},
+        el('button',{class:'btn',onclick:()=>{P.src={id:'note_'+n.id,name:n.title,text:n.text};P.qs=[];P.done=false;go('practice')}},'Is note se sawaal'),
+        el('button',{class:'btn alt',onclick:()=>askTutor('Mere is note ko aasaan bhasha me samjhao:\n'+n.text.slice(0,2500))},'AI se samjho'),del)));
+  });
+  v.append(l);
+};
+
+/* ---------- Previous year questions ---------- */
+R.pyq=function(){
+  const v=$('#v-pyq');v.replaceChildren();
+  v.append(el('div',{class:'warn'},'Apne purane question papers (PDF ya text) yaha daalo. AI unke pattern par naye sawaal banata hai aur kisi bhi sawaal ko samjhata hai.'));
+  const sel=subjOptions(),ti=el('input',{type:'text',id:'pTitle',placeholder:'Paper ka naam (jaise 2023 Paper 1)'}),tx=el('textarea',{id:'pText',placeholder:'Ya sawaal yaha paste karo'});
+  const fi=el('input',{type:'file',id:'pFile',accept:'.pdf,.txt,.md,text/plain,application/pdf,image/*'});
+  const add=el('button',{class:'btn full',onclick:async()=>{
+    let text=tx.value.trim();
+    try{if(fi.files[0])text=(text+'\n'+await readFile(fi.files[0])).trim()}catch(e){toast(e.message);return}
+    if(text.length<20||!ti.value.trim()){toast('Naam aur paper dono daalo');return}
+    S.pyqs.unshift({id:'p'+Date.now(),title:ti.value.trim(),subjId:sel.value,text:text.slice(0,40000)});save();R.pyq();
+  }},'Paper save karo');
+  v.append(el('div',{class:'card'},el('h3',{},'Naya paper'),ti,el('div',{style:'height:8px'}),sel,el('div',{style:'height:8px'}),fi,el('div',{style:'height:8px'}),tx,el('div',{style:'height:10px'}),add));
+  const l=el('div',{class:'card'},el('h3',{},'Mere papers'));
+  if(!S.pyqs.length)l.append(el('div',{class:'muted'},'Abhi koi paper nahi.'));
+  S.pyqs.forEach(p=>{
+    const del=el('button',{class:'btn alt'},'Hatao');let sure=false;del.onclick=()=>{if(!sure){sure=true;del.textContent='Pakka?';return}S.pyqs=S.pyqs.filter(x=>x.id!==p.id);save();R.pyq()};
+    const sj=subj(p.subjId);
+    l.append(el('div',{class:'item'},el('b',{},p.title),el('div',{class:'muted'},(sj?sj.name+' · ':'')+Math.round(p.text.length/1000)+'k characters'),
+      el('div',{class:'row',style:'margin-top:8px'},
+        el('button',{class:'btn',onclick:()=>{const style='Ye purane exam ke sawaal hain, inhi ke pattern, level aur topics jaise naye sawaal banao:\n"""'+p.text.slice(0,3500)+'"""';P.src={id:'pyq_'+p.id,name:p.title,text:(sj?sj.text:p.text),style};P.qs=[];P.done=false;go('practice')}},'Is pattern par practice'),
+        el('button',{class:'btn alt',onclick:()=>askTutor('Is paper ke sawaal ek ek karke aasaan tarike se solve karke samjhao:\n'+p.text.slice(0,2500))},'AI se samjho'),del)));
+  });
+  v.append(l);
+};
+
+/* ---------- Leaderboard & Profile ---------- */
+let boardRows=[];
+R.board=async function(){
+  const v=$('#v-board');v.replaceChildren();
+  if(!navigator.onLine){v.append(el('div',{class:'card'},el('h3',{},'Offline'),el('div',{class:'muted'},'Leaderboard sirf internet hone par dikhta hai. Practice aur notes offline chalte hain.')));return}
+  if(!db){v.append(el('div',{class:'warn'},'Leaderboard abhi available nahi hai. Claude ke andar app kholkar login karo.'));return}
+  if(!boardRows.length){v.append(el('div',{class:'muted'},'Leaderboard load ho raha hai... Pehla sawaal solve karke list me aao.'));return}
+  let names={};try{names=await userNs.profiles(boardRows.map(r=>r.id))}catch(e){}
+  if(cur!=='board')return;v.replaceChildren();
+  boardRows.forEach((r,i)=>{
+    const me=r.id===uid;const nm=me?myName:((names[r.id]&&names[r.id].name)||'Student');
+    const a=el('div',{class:'av'+(r.score>=PREMIUM_AT?' premium':'')},ini(nm));
+    const info=el('div',{class:'nm'},nm+(me?' (Tum)':''),el('div',{},(r.tags||[]).map(tagChip),r.equipped?null:null));
+    v.append(el('div',{class:'lb'+(r.score>=PREMIUM_AT?' premium':'')},el('div',{class:'rk'},i<3?['🥇','🥈','🥉'][i]:'#'+(i+1)),a,info,el('div',{class:'sc'},r.score)));
+  });
+};
+function myRank(){const i=boardRows.findIndex(r=>r.id===uid);return i<0?null:i+1}
+R.profile=function(){
+  const v=$('#v-profile');v.replaceChildren();
+  const big=el('div',{class:'av'+(isPrem()?' premium':''),style:'width:84px;height:84px;font-size:34px'},ini(myName));
+  const rk=navigator.onLine?myRank():null;
+  v.append(el('div',{class:'card',style:'text-align:center'},el('div',{style:'display:flex;justify-content:center;margin:6px 0 12px'},big),el('h3',{},myName),
+    el('div',{},S.tags.map(tagChip)),isPrem()?el('div',{class:'tag',style:'background:var(--glow)'},'PREMIUM'):null,
+    el('div',{class:'muted',style:'margin-top:8px'},rk?'Rank #'+rk:'Rank internet par dikhega')));
+  v.append(el('div',{class:'stats3'},stat('✅',S.right,'Sahi'),stat('❌',S.wrong,'Galat'),stat('🔥',streakNow(),'Streak')));
+  const pr=Math.min(100,Math.round(S.score*100/PREMIUM_AT));
+  v.append(el('div',{class:'card'},el('b',{},'Score '+S.score+' · Wallet '+S.wallet),el('div',{class:'muted'},isPrem()?'Premium profile unlock ho gaya.':(PREMIUM_AT-S.score)+' aur score par premium glow milega.'),el('div',{class:'bar'},el('i',{style:'width:'+pr+'%'}))));
+  const shop=el('div',{class:'card'},el('h3',{},'Tag shop'),el('div',{class:'muted'},'Wallet ke coins se tag kharido. Kharidne par wallet se coins kat'+'te hain, score nahi.'));
+  TAGS.forEach(t=>{
+    const own=S.tags.includes(t.id);
+    const b=own?el('span',{class:'muted'},'Mil gaya'):el('button',{class:'btn',disabled:S.wallet<t.cost,onclick:()=>{if(S.wallet<t.cost)return;S.wallet-=t.cost;S.tags.push(t.id);save();toast(t.name+' tag mila','good');R.profile()}},t.cost+' coins');
+    shop.append(el('div',{class:'item row'},el('div',{class:'grow'},tagChip(t.id)),b));
+  });
+  v.append(shop);
+};
+
+/* ---------- Start ---------- */
+go(S.onboarded?'home':'setup');
+(async()=>{
+  const use=window.claude&&window.claude.use?window.claude.use.bind(window.claude):null;if(!use)return;
+  try{sample=await use('sample')}catch(e){}
+  try{db=await use('db')}catch(e){}
+  try{userNs=await use('user');const m=await userNs.me();uid=m.id;if(m.name)myName=m.name}catch(e){}
+  paintTop();
+  if(db&&uid){
+    try{
+      if(!S.onboarded){const d=await db.doc('data/users/'+uid+'/profile').get();if(d.exists){const r=JSON.parse(d.data().state);S=Object.assign(S,r);S.bank=S.bank||{};await restoreSubjects();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}go(S.onboarded?'home':'setup')}}
+      else if(S.subjects.some(s=>!s.text))await restoreSubjects();
+      if(!S.chats.length){const d=await db.doc('data/users/'+uid+'/chatlog').get();if(d.exists){try{S.chats=JSON.parse(d.data().state)||[];try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}catch(e){}}}
+      backup();
+    }catch(e){}
+    try{db.collection('board').orderBy('score','desc').limit(100).onSnapshot(sn=>{boardRows=sn.docs.map(d=>Object.assign({id:d.id},d.data()));if(cur==='board'||cur==='profile')R[cur]()},()=>{})}catch(e){}
+    if(S.onboarded)pushBoard();
+  }
+  if(cur==='home')R.home();
+})();
+paintTop();
+</script>
+
+</body></html>
