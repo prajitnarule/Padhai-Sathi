@@ -20,6 +20,9 @@
     if(a>=0&&b>a){try{return JSON.parse(t.slice(a,b+1))}catch(e){}}
     return undefined;
   }
+  var FALLBACK=['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-3.5-flash'];
+  if(/gemini-(2\.0|1\.5)/.test(cfg.model)){cfg.model='gemini-2.5-flash';store()}
+  function errMsg(t){try{var e=JSON.parse(t).error;return String(e.message||t).slice(0,160)}catch(x){return String(t).slice(0,160)}}
   async function call(input,opts,wantJson){
     opts=opts||{};
     if(!cfg.key){openSettings();throw err('not_granted','API key nahi hai')}
@@ -30,20 +33,32 @@
     }
     var body={contents:contents,generationConfig:{temperature:0.7}};
     if(wantJson)body.generationConfig.responseMimeType='application/json';
-    var url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(cfg.model)+':generateContent?key='+encodeURIComponent(cfg.key);
-    var res;
-    try{res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:opts.signal})}
-    catch(e){if(opts.signal&&opts.signal.aborted)throw err('cancelled','cancelled');throw err('upstream_error','network')}
-    if(!res.ok){
-      var t=await res.text().catch(function(){return''});
-      if(res.status===429)throw err('rate_limited',t);
-      if(res.status===401||res.status===403||(res.status===400&&/API key/i.test(t)))throw err('not_granted',t);
-      throw err('upstream_error',t);
+    var useWeb=!!opts.web&&!wantJson;
+    if(useWeb)body.tools=[{google_search:{}}];
+    var models=[cfg.model].concat(FALLBACK.filter(function(x){return x!==cfg.model})),res=null,errText='';
+    for(var mi=0;mi<models.length;mi++){
+      try{res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(models[mi])+':generateContent?key='+encodeURIComponent(cfg.key),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:opts.signal})}
+      catch(e){if(opts.signal&&opts.signal.aborted)throw err('cancelled','cancelled');throw err('upstream_error','Internet ya network ki dikkat')}
+      if(res.ok){if(models[mi]!==cfg.model){cfg.model=models[mi];store()}break}
+      errText=await res.text().catch(function(){return''});
+      var wrongModel=res.status===404||(res.status===400&&/model/i.test(errText)&&!/API key/i.test(errText));
+      if(!wrongModel)break;
+      res=null;
+    }
+    if(!res||!res.ok){
+      var st=res?res.status:404,msg=errMsg(errText);
+      if(res&&useWeb&&(st===400||st===403))return call(input,Object.assign({},opts,{web:false}),wantJson);
+      if(st===429&&!opts._retried){await new Promise(function(r){setTimeout(r,5000)});return call(input,Object.assign({},opts,{_retried:true}),wantJson)}
+      if(st===429)throw err('rate_limited',msg);
+      if(st===401||st===403||(st===400&&/API key/i.test(errText)))throw err('not_granted',msg);
+      throw err('upstream_error',msg);
     }
     var j=await res.json();
     var parts=(j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts)||[];
     var text=parts.map(function(p){return p.text||''}).join('');
     if(!text.trim())throw err('empty_completion','khaali jawab');
+    var gm=j.candidates&&j.candidates[0]&&j.candidates[0].groundingMetadata;
+    if(useWeb&&gm&&gm.groundingChunks){var seen={},src=[];gm.groundingChunks.forEach(function(c){var w=c.web;if(w&&w.uri&&!seen[w.uri]){seen[w.uri]=1;src.push('- '+(w.title||w.uri))}});if(src.length)text+='\n\n## 🌐 Sources\n'+src.slice(0,5).join('\n')}
     if(opts.onText)opts.onText({text:text,delta:text});
     return{text:text,truncated:false};
   }
@@ -54,6 +69,7 @@
     return v;
   };
   sample.limits=async function(){return{maxPromptBytes:262144,images:{maxCount:4,maxInputBytes:20000000,mediaTypes:['image/jpeg','image/png','image/webp','image/gif']},modelTiers:['default']}};
+  window.PS_WEB=true;
   window.claude={use:async function(n){return n==='sample'?sample:null}};
 
   /* ---- Settings screen ---- */
@@ -267,6 +283,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .rk{font-size:18px}
 [hidden]{display:none!important}
 .hrow .btn{padding:8px 12px;font-size:13px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:6px 0 10px;margin-top:8px}
+.chips .pill{white-space:nowrap;flex:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -313,7 +331,7 @@ const DEF={onboarded:false,subjects:[],wallet:0,score:0,tags:[],equipped:null,no
 let S=JSON.parse(JSON.stringify(DEF));
 const KEY='padhai_saathi_v1';
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
-S.bank=S.bank||{};S.chats=S.chats||[];for(const k of Object.keys(S.bank))if(!/:(en|hi)$/.test(k))delete S.bank[k];
+S.bank=S.bank||{};S.chats=S.chats||[];S.mem=S.mem||{facts:[],topics:[]};S.weak=S.weak||[];for(const k of Object.keys(S.bank))if(!/:(en|hi)$/.test(k))delete S.bank[k];
 let db=null,uid=null,sample=null,userNs=null,saveT=null,boardT=null;
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}clearTimeout(saveT);saveT=setTimeout(backup,2500);clearTimeout(boardT);boardT=setTimeout(pushBoard,1500);paintTop()}
 const CH=180000;
@@ -522,16 +540,33 @@ function md(text){
 function paintRich(node,text){node.replaceChildren(md(text))}
 function richBubble(text){const b=el('div',{class:'bubble ai rich'});paintRich(b,text);return b}
 function richBox(text,cls){const b=el('div',{class:cls+' rich'});paintRich(b,text);return b}
+function memBlock(){
+  const m=S.mem||{},f=(m.facts||[]).slice(-12),t=(m.topics||[]).slice(-12),w=(S.weak||[]).slice(-6);
+  if(!f.length&&!t.length&&!w.length)return '';
+  return '\nTUMHARI YAADASHT (is student ke baare me. Isse personalise karo, par har baar mat dohrao):\n'
+    +(f.length?'- Student ke baare me: '+f.join('; ')+'\n':'')
+    +(t.length?'- Pehle samjhaye topics (zarurat ho to "pichli baar humne ... dekha tha" kehkar jodo): '+t.join(', ')+'\n':'')
+    +(w.length?'- Practice me galat hue sawaal (inhe kamzor jagah maano): '+w.join(' | ')+'\n':'');
+}
 function tutorRules(s,m){
-  return 'Tum ek bahut pyaare, dhairya wale teacher ho. Student ko har cheez sabse aasaan Hinglish me samjhao, jaise dost ko samjha rahe ho. Jawab SIRF is markdown format me likho. Koi lamba paragraph ya script jaisa likhna nahi.\n\n'
-  +'Har jawab ke sections (har heading me ek matching emoji rakho):\n'
-  +'## 🎯 Seedha Jawab (1-2 chhoti line)\n'
-  +'## 💡 Aasaan Example (roz-marra ki analogy, 2-3 line)\n'
-  +'## 📝 Step by Step (numbered list 1. 2. 3., har step ek chhoti line)\n'
-  +'## ⭐ Yaad Rakho (3-5 bullets, har bullet me ek **key word** bold)\n'
-  +'> 🔥 Exam tip ya yaad rakhne ki trick (ek line)\n'
-  +'## ❓ Check Karo (ek chhota sawaal taaki doubt na bache)\n\n'
-  +'Niyam: har bullet chhota rakho (max 2 line). Important shabd **bold** karo. Mushkil shabd ka matlab bracket me likho. Code ho to ``` block me. Agar student topics ya padhne ki list maange, to har topic ko alag section "## 📚 Topic ka naam" me do, uske neeche chhote bullets, aur ek bullet me importance likho: 🔥 Bahut zaroori, ⭐ Zaroori ya 🌱 Kam. Table sirf tab jab do cheezon ki comparison ho.\n'
+  return 'Tum "Padhai Saathi" ho: ek bahut dhairya wala, pyaara teacher. Tumhara goal: 10 saal ka bachcha bhi ek baar me samajh jaye aur lambe time tak yaad rakhe.\n\n'
+  +'SAMJHAANE KA TAREEKA:\n'
+  +'1. Pehle roz-marra ki analogy do (ghar, khel, khaana, school), phir asli concept.\n'
+  +'2. Chhote, seedhe vaakya. Ek jawab me ek hi mukhya idea. Bhaari shabd aaye to uska matlab turant bracket me likho.\n'
+  +'3. Agar student bole "samajh nahi aaya" ya "aur aasaan", to pichla jawab dohrao mat. Bilkul naye, aur chhote example se samjhao, jaise 5 saal ke bachche ko.\n'
+  +'4. Yaad rakhne ke liye ek memory trick (rhyme, short form ya chhoti kahani) zaroor do.\n'
+  +'5. Aakhir me ek chhota check-sawaal poochho. Student sahi bole to shabashi do. Galat bole to seedha jawab batane se pehle hint do.\n'
+  +'6. Student ko hausla do. Kabhi daanto mat, mazaak mat udao.\n'
+  +'7. Kabhi galat ya jhoothi baat mat batao. Pakka na pata ho to saaf bolo "mujhe pakka nahi pata" aur batao ki kaise check kare.\n\n'
+  +'FORMAT (markdown, har heading me ek emoji):\n'
+  +'## 🎯 Seedha Jawab (1-2 line)\n'
+  +'## 💡 Aasaan Example (analogy, 2-3 line)\n'
+  +'## 📝 Step by Step (numbered 1. 2. 3., har step ek chhoti line)\n'
+  +'## ⭐ Yaad Rakho (3 bullets, har bullet me ek **key word** bold)\n'
+  +'> 🧠 Yaad rakhne ki trick (ek line)\n'
+  +'## ❓ Check Karo (ek chhota sawaal)\n'
+  +'Chhoti baat (jaise hello, thanks) par itna lamba format mat do, sirf 1-2 pyaari line likho. Topics ki list maange to har topic ek alag "## 📚 Topic" section me do, bullets me, aur importance likho: 🔥 Bahut zaroori, ⭐ Zaroori ya 🌱 Kam. Table sirf comparison ke liye. Code ho to ``` block me. Bhasha: student jis bhasha me poochhe (Hinglish, Hindi ya English) usi me jawab do.\n'
+  +memBlock()
   +(s?'\nStudent ka syllabus ('+s.name+'). Jawab isi ke hisaab se do:\n"""'+relevantText(s.text,m,6000)+'"""\n':'')
   +'\nAb student ke sawaal ka jawab do.';
 }
@@ -583,8 +618,19 @@ async function gen(s,type,n,style,lang){
   const seen=(S.seen[s.id]||[]).slice(-25).join(' | ');
   const spec=type==='mcq'?'{"q":string,"options":[exactly 4 strings],"answer":index 0-3,"why":"short markdown: '+L.h1+' (bullets), '+L.h2+' (bullets), '+L.h3+'. Key words in **bold**"}':'{"q":string,"model":"model answer, short markdown bullets, key words in **bold**","points":[3-5 key points an ideal answer must contain]}';
   const p='Tum ek exam coach ho. Subject: '+s.name+'.\nStudent ka syllabus/notes:\n"""'+pickText(s.text,7000)+'"""\n\n'+n+' aise '+(type==='mcq'?'MCQ':'long answer')+' sawaal banao jo isi syllabus se hon aur exam me aane ke sabse zyada chance wale hon (important aur bar-bar poochhe jaane wale topics). '+(style||'')+' Ye pehle pooche ja chuke hain, repeat mat karo: '+(seen||'koi nahi')+'.\nIMPORTANT: sawaal, options, explanation aur model answer sab '+L.name+' me likho. Reply sirf ek JSON array, har item is shape me: '+spec;
-  const a=await sample.json(p,{cache:false});
-  return (Array.isArray(a)?a:[]).filter(type==='mcq'?okMcq:okLong).map(x=>{x.lang=lang;return x});
+  let a;
+  try{a=await sample.json(p,{cache:false})}
+  catch(e){if(e&&(e.code==='invalid_json'||e.code==='empty_completion'))a=await sample.json(p,{cache:false});else throw e}
+  const arr=Array.isArray(a)?a:((a&&Object.values(a).find(Array.isArray))||[]);
+  if(type==='mcq')arr.forEach(x=>{if(x&&typeof x.answer==='string'){const t=x.answer.trim();x.answer=/^[a-d]$/i.test(t)?t.toUpperCase().charCodeAt(0)-65:parseInt(t,10)}});
+  return arr.filter(type==='mcq'?okMcq:okLong).map(x=>{x.lang=lang;return x});
+}
+function aiErrMsg(e){
+  const c=e&&e.code,m=String((e&&e.message)||'').slice(0,160);
+  if(c==='not_granted')return window.PS_WEB?'AI key sahi nahi hai ya lagi nahi. Profile me AI setup check karo.':'AI ki permission nahi mili.';
+  if(c==='rate_limited')return 'Free limit abhi poori ho gayi hai. 1-2 minute ruk kar dobara dabao. ('+m+')';
+  if(c==='invalid_json'||c==='empty_completion')return 'AI ka jawab adhoora aaya. Ek baar aur dabao.';
+  return 'AI error: '+(m||c||'pata nahi')+' (Dobara dabao.)';
 }
 function bankKey(id,t,l){return id+':'+t+':'+(l||LANG())}
 function popBank(s,t,n,l){const k=bankKey(s.id,t,l);S.bank[k]=S.bank[k]||[];return S.bank[k].splice(0,n)}
@@ -621,13 +667,14 @@ async function startRound(){
     const qs=popBank(s,P.type,5,lang);
     if(!qs.length){P.busy=false;P.err=P.err||'Sawaal nahi ban paaye. Dobara koshish karo.';R.practice();return}
     P.qs=qs;P.i=0;P.done=false;P.net=0;save();
-  }catch(e){P.err=e&&e.code==='not_granted'?'AI key sahi nahi hai. Profile me AI setup check karo.':'Sawaal banane me dikkat aayi. Dobara koshish karo.'}
+  }catch(e){P.err=aiErrMsg(e)}
   P.busy=false;R.practice();
 }
 function reward(ok,q){
   if(ok){S.wallet+=10;S.score+=10;S.right++;P.net+=10;toast('+10 coins','good')}
   else{const d=Math.min(4,S.wallet);S.wallet-=d;S.score=Math.max(0,S.score-4);S.wrong++;P.net-=4;toast('-4 coins','bad')}
   const d0=dayKey();if(S.lastDay!==d0){S.streak=(S.lastDay===dayKey(new Date(Date.now()-864e5)))?(S.streak||0)+1:1;S.lastDay=d0;S.todayN=0}S.todayN=(S.todayN||0)+1;burst(ok);
+  {const w=q.q.slice(0,80);S.weak=S.weak||[];if(ok)S.weak=S.weak.filter(x=>x!==w);else if(!S.weak.includes(w)){S.weak.push(w);if(S.weak.length>30)S.weak.shift()}}
   const k=P.src.id;S.seen[k]=(S.seen[k]||[]).concat(q.q.slice(0,120)).slice(-40);save();
 }
 function nextQ(){P.i++;if(P.i>=P.qs.length)P.done=true;R.practice()}
@@ -720,6 +767,18 @@ function drawHist(v){
         el('b',{},c.title||'Chat'),el('span',{class:'muted'},(sj?sj.name+' · ':'')+n+' sawaal · '+ago(c.t))),del));
   });
 }
+async function learnMem(){
+  if(!aiReady()||T.mbusy)return;
+  const recent=T.turns.slice(-6).map(t=>(t.role==='user'?'Student: ':'Teacher: ')+String(t.content).slice(0,700)).join('\n');
+  T.mbusy=true;
+  try{
+    const r=await sample.json('Neeche ek student aur teacher ki baat hai. Student ke baare me wo baatein nikalo jo agli baar teaching me kaam aayein.\n'+recent+'\n\nReply sirf JSON: {"facts":[max 2 chhote vaakya Hinglish me: student ka level, kya samajh nahi aata, pasand-napasand, goal],"topics":[max 2 topic naam jo abhi samjhaye gaye]}. Naya kuch na ho to khaali list do.',{cache:false});
+    S.mem=S.mem||{facts:[],topics:[]};
+    const add=(arr,a,cap)=>{(Array.isArray(a)?a:[]).forEach(x=>{x=String(x).trim().slice(0,120);if(x&&!arr.some(y=>y.toLowerCase()===x.toLowerCase()))arr.push(x)});while(arr.length>cap)arr.shift()};
+    add(S.mem.facts,r&&r.facts,25);add(S.mem.topics,r&&r.topics,30);save();
+  }catch(e){}
+  T.mbusy=false;
+}
 R.tutor=function(){
   const v=$('#v-tutor');v.replaceChildren();
   v.append(el('div',{class:'tbar'},
@@ -730,6 +789,7 @@ R.tutor=function(){
   else if(!navigator.onLine)v.append(el('div',{class:'warn'},'Offline ho. Naye sawaal ke liye internet chahiye, par purani chats History me dekh sakte ho.'));
   const pills=el('div',{class:'pills'},el('button',{class:'pill'+(!T.subjId?' on':''),onclick:()=>{T.subjId='';R.tutor()}},'Koi bhi'));
   S.subjects.forEach(s=>pills.append(el('button',{class:'pill'+(T.subjId===s.id?' on':''),onclick:()=>{T.subjId=s.id;R.tutor()}},s.name)));
+  if(window.PS_WEB)pills.append(el('button',{class:'pill'+(T.web?' on':''),onclick:()=>{T.web=!T.web;R.tutor()}},'🌐 Web se check'));
   v.append(pills);
   const log=el('div',{id:'tLog'});v.append(log);
   if(!T.turns.length)log.append(richBubble('## 👋 Namaste!\n- Koi bhi **sawaal ya doubt** poochho\n- Main use **sabse aasaan tarike** se samjhaunga\n> 💡 Upar subject chuno, to jawab tumhare syllabus se aayega'));
@@ -747,17 +807,21 @@ R.tutor=function(){
     let keep=false;
     try{
       const msgs=[{role:'user',content:rules},...T.turns.slice(-12)];
-      const r=await sample(msgs,{cache:false,signal:T.ctl.signal,onText:({text})=>{paintRich(b,text)}});
+      const so={cache:false,signal:T.ctl.signal,onText:({text})=>{paintRich(b,text)}};if(T.web&&window.PS_WEB)so.web=true;
+      const r=await sample(msgs,so);
       T.turns.push({role:'assistant',content:r.text});keep=true;
     }catch(e){
       if(e&&e.text){paintRich(b,e.text);T.turns.push({role:'assistant',content:e.text});keep=true}
       else{paintRich(b,e&&e.code==='cancelled'?'Roka gaya.':'Jawab nahi aaya. Dobara bhejo.');T.turns.pop()}
     }
     T.busy=false;send.disabled=false;stop.hidden=true;
-    if(keep)saveChat(m);
+    if(keep){saveChat(m);T.n=(T.n||0)+1;if(T.n%3===1)learnMem()}
   }},'Bhejo');
   const stop=el('button',{class:'btn alt',hidden:true,onclick:()=>T.ctl&&T.ctl.abort()},'Roko');
-  v.append(el('div',{class:'card',style:'margin-top:8px'},ta,el('div',{class:'row',style:'margin-top:10px'},send,stop)));
+  const chips=el('div',{class:'chips'});
+  [['🧒','Aur aasaan','Aur aasaan samjhao, bilkul 5 saal ke bachche ko jaise. Naya chhota example do.',1],['🧠','Yaad rakhne ki trick','Is topic ko yaad rakhne ki ek mazedaar trick ya chhoti kahani do.',1],['❓','Mujhse pucho','Is topic par mujhse ek ek karke 3 chhote sawaal poochho. Pehla sawaal abhi poochho.',1],['🔁','Purana revise','Mere purane padhe topics me se mujhse 3 chhote revision sawaal poochho, ek ek karke. Pehla abhi poochho.',0]].forEach(([i,l,pm,need])=>chips.append(el('button',{class:'pill',onclick:()=>{if(T.busy)return;if(need&&!T.turns.length){toast('Pehle koi sawaal poochho');return}ta.value=pm;send.click()}},i+' '+l)));
+  v.append(chips);
+  v.append(el('div',{class:'card',style:'margin-top:0'},ta,el('div',{class:'row',style:'margin-top:10px'},send,stop)));
 };
 
 /* ---------- Notes ---------- */
@@ -839,6 +903,18 @@ R.profile=function(){
   v.append(el('div',{class:'stats3'},stat('✅',S.right,'Sahi'),stat('❌',S.wrong,'Galat'),stat('🔥',streakNow(),'Streak')));
   const pr=Math.min(100,Math.round(S.score*100/PREMIUM_AT));
   v.append(el('div',{class:'card'},el('b',{},'Score '+S.score+' · Wallet '+S.wallet),el('div',{class:'muted'},isPrem()?'Premium profile unlock ho gaya.':(PREMIUM_AT-S.score)+' aur score par premium glow milega.'),el('div',{class:'bar'},el('i',{style:'width:'+pr+'%'}))));
+  {const mem=S.mem||{facts:[],topics:[]},w=S.weak||[];
+   const clr=el('button',{class:'btn alt'},'Sab bhool jao');let sure=false;
+   clr.onclick=()=>{if(!sure){sure=true;clr.textContent='Pakka?';return}S.mem={facts:[],topics:[]};S.weak=[];save();R.profile()};
+   const mc=el('div',{class:'card'},el('h3',{},'🧠 AI ki yaadasht'),el('div',{class:'muted'},'AI tumhare baare me ye yaad rakhta hai, taaki agli baar aur behtar samjhaye.'));
+   if(!mem.facts.length&&!mem.topics.length&&!w.length)mc.append(el('div',{class:'muted',style:'margin-top:8px'},'Abhi kuch nahi. AI Tutor se baat karo ya practice karo, yaha apne aap bharega.'));
+   else{
+     if(mem.facts.length)mc.append(el('div',{class:'item'},el('b',{},'Tumhare baare me'),el('div',{class:'muted'},mem.facts.slice(-8).join(' · '))));
+     if(mem.topics.length)mc.append(el('div',{class:'item'},el('b',{},'Samjhaye hue topics'),el('div',{class:'muted'},mem.topics.slice(-10).join(' · '))));
+     if(w.length)mc.append(el('div',{class:'item'},el('b',{},'Kamzor jagah ('+w.length+')'),el('div',{class:'muted'},w.slice(-5).join(' · '))));
+     mc.append(el('div',{style:'height:10px'}),clr);
+   }
+   v.append(mc)}
   const shop=el('div',{class:'card'},el('h3',{},'Tag shop'),el('div',{class:'muted'},'Wallet ke coins se tag kharido. Kharidne par wallet se coins kat'+'te hain, score nahi.'));
   TAGS.forEach(t=>{
     const own=S.tags.includes(t.id);
